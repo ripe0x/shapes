@@ -4,6 +4,9 @@ import {SyncStatus} from "./ui";
 import {MobileNav} from "./MobileNav";
 import type {View} from "./SiteApp";
 
+/** The header's FWA link goes to the FWA pools site (community pools and the main pool). */
+const FWA_SITE = "https://pools.shapes.ripe.wtf";
+
 /** The site-wide header: wordmark, view nav, and the connect / account control. Rendered by
  *  SiteApp's shell on every app view and by the host's landing page on the index route. */
 export function SiteHeader({
@@ -49,7 +52,7 @@ export function SiteHeader({
 }) {
   const navColor = (v: View) => (active === v ? C.ink : C.muted);
   const paths = {home: "/", mint: "/mint", gallery: "/gallery", packs: "/packs", fwa: "/fwa"} as const;
-  const navLink = (view: "mint" | "gallery" | "packs" | "fwa", text: string) => routed ? (
+  const navLink = (view: "mint" | "gallery" | "packs", text: string) => routed ? (
     <a href={paths[view]} className="site-nav-link" style={{color: navColor(view)}}
       onMouseEnter={() => onIntent?.(view)} onFocus={() => onIntent?.(view)}
       onClick={(event) => {
@@ -79,7 +82,7 @@ export function SiteHeader({
           {navLink("mint", "MINT")}
           {navLink("gallery", "GALLERY")}
           {navLink("packs", "PACKS")}
-          {navLink("fwa", "FWA")}
+          <a href={FWA_SITE} className="site-nav-link" style={{color: C.muted}}>FWA</a>
         </nav>
         <SyncStatus refreshing={refreshing} failed={refreshFailed} onRetry={onRetryRefresh} />
         {/* Wraps both the desktop account control and the mobile nav's account row so the
@@ -152,7 +155,7 @@ export function SiteHeader({
               {label: "MINT", active: active === "mint", onClick: () => go("mint")},
               {label: "GALLERY", active: active === "gallery", onClick: () => go("gallery")},
               {label: "PACKS", active: active === "packs", onClick: () => go("packs")},
-              {label: "FWA", active: active === "fwa", onClick: () => go("fwa")},
+              {label: "FWA", href: FWA_SITE},
               ...(isConnected
                 ? [{label: "MY SHAPES", active: active === "collection", onClick: () => go("collection")}]
                 : []),
