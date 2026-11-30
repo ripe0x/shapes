@@ -9,6 +9,7 @@ import { MintPanelContent } from "@shared/site/MintPanelContent";
 import type { View } from "@shared/site/SiteApp";
 import { SiteHeader } from "@shared/site/SiteHeader";
 import { SiteFooter } from "@shared/site/SiteFooter";
+import { ActivityFeed } from "@shared/site/ActivityFeed";
 import { LaunchLanding } from "./LaunchLanding";
 
 const paths: Partial<Record<View, string>> = {home: "/", mint: "/mint", gallery: "/gallery", packs: "/packs", fwa: "/fwa"};
@@ -38,7 +39,10 @@ export function BootShell({ pathname, deployment, error, onRetry }: {
     chainId={deployment.chainId} connected={false} sel={draft.sel} setSel={draft.setSel}
     qty={draft.qty} setQty={draft.setQty} mint={{status: "idle"}} onMint={() => {}}
     onOpenToken={() => {}} onConnect={draft.requestConnect} connectPending={draft.connectRequested} /> : status;
+  // The feed reads only the indexer, so it starts here rather than after the wallet runtime loads.
   if (pathname === "/") return <LaunchLanding header={<>{header}{error && status}</>}
-    mintStartSeconds={draft.bootstrap?.mintStart ?? mintStartOf(deployment)} mintSlot={error ? null : mint} />;
+    mintStartSeconds={draft.bootstrap?.mintStart ?? mintStartOf(deployment)} mintSlot={error ? null : mint}
+    activity={<ActivityFeed indexerUrl={deployment.indexerUrl} chainId={deployment.chainId}
+      onOpenToken={(id) => router.push(`/shape/${id.toString()}`)} totalSupply={null} redeemableBacking={null} />} />;
   return <main className="site-app">{header}{error ? status : pathname === "/mint" ? mint : status}<SiteFooter /></main>;
 }

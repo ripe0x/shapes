@@ -515,6 +515,12 @@ function ActivityRow({
   );
 }
 
+/** The latest "All" first page this page load has read. The site mounts the feed once in its boot
+ *  shell and again once the wallet runtime loads; the second mount starts from this instead of an
+ *  empty "Reading the index…" state. Written only from effects, so it never crosses requests on
+ *  the server. */
+let handoff: {indexerUrl: string; page: ActivityPage; stats: ActivityStats} | null = null;
+
 /**
  * One row per indexed action, newest first. Pack transactions use their lifecycle event instead
  * of each constituent Shape event. Renders nothing without an indexer.
@@ -539,15 +545,20 @@ export function ActivityFeed({
    *  behavior as `totalSupply`. */
   redeemableBacking: bigint | null;
 }) {
+  const [seed] = React.useState(() => (handoff?.indexerUrl === indexerUrl ? handoff : null));
+  // The first poll merges into seeded rows instead of replacing them.
+  const seededRef = React.useRef(seed !== null);
   const [filter, setFilter] = React.useState<WorkFilter>("all");
   const filterRef = React.useRef(filter);
   const filterEpochRef = React.useRef(0);
-  const [events, setEvents] = React.useState<ActivityEvent[]>([]);
-  const [tokens, setTokens] = React.useState<Map<string, ActivityToken>>(() => new Map());
-  const [cursor, setCursor] = React.useState<string | null>(null);
-  const [hasNextPage, setHasNextPage] = React.useState(false);
-  const [status, setStatus] = React.useState<"loading" | "ready" | "failed">("loading");
-  const [stats, setStats] = React.useState<ActivityStats | null>(null);
+  const [events, setEvents] = React.useState<ActivityEvent[]>(() => seed?.page.events ?? []);
+  const [tokens, setTokens] = React.useState<Map<string, ActivityToken>>(
+    () => new Map(seed?.page.tokens.map((row) => [row.id.toString(), row])),
+  );
+  const [cursor, setCursor] = React.useState<string | null>(seed?.page.endCursor ?? null);
+  const [hasNextPage, setHasNextPage] = React.useState(seed?.page.hasNextPage ?? false);
+  const [status, setStatus] = React.useState<"loading" | "ready" | "failed">(seed ? "ready" : "loading");
+  const [stats, setStats] = React.useState<ActivityStats | null>(seed?.stats ?? null);
   const [busy, setBusy] = React.useState(false);
   // Fixed at mount so relative times do not re-render the feed on a timer.
   const [nowSeconds] = React.useState(() => BigInt(Math.floor(Date.now() / 1000)));
@@ -575,12 +586,14 @@ export function ActivityFeed({
   React.useEffect(() => {
     if (!indexerUrl || !request) return;
     let cancelled = false;
-    let loaded = false;
-    setStatus("loading");
+    let loaded = seededRef.current;
+    seededRef.current = false;
+    if (!loaded) setStatus("loading");
     const tick = (): Promise<boolean> =>
       Promise.all([fetchActivityPage(indexerUrl, request, null, filter), fetchActivityStats(indexerUrl, request)]).then(
         ([page, s]) => {
           if (cancelled || filterRef.current !== filter) return true;
+          if (filter === "all") handoff = {indexerUrl, page, stats: s};
           if (!loaded) {
             absorb(page, false);
             loaded = true;
