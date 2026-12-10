@@ -1,4 +1,5 @@
 import {getAddress, parseAbiItem, type Address} from "viem";
+import {indexerQuery} from "@shared/site/indexerClient";
 import {adminClient} from "./chain";
 
 export type MintUnit = "day" | "week" | "month";
@@ -20,18 +21,17 @@ export type MintFee = {time: number; amountWei: bigint; source: MintSource};
 export type MintHistory = {mints: Mint[]; fees: MintFee[]};
 
 const SHAPE_MINTED = parseAbiItem("event ShapeMinted(uint256 indexed tokenId, address indexed to, uint256 amountWei, bytes32 seed, uint256 originCount)");
-/** The contract's only fee income: emitted once per paid mint call with the fee it charged. */
-const MINT_FEE_ACCRUED = parseAbiItem("event MintFeeAccrued(uint256 amountWei)");
-const PACK_CREATED = parseAbiItem("event PackCreated(uint256 indexed packId, address indexed creator, address indexed to, uint256[] shapeIds, uint256 pulledCount, uint256 valueWei)");
+/** Fee changes. Each Shape minted pays the fee in force (Shapes: fees = mintFee * quantity). */
+const MINT_FEE_UPDATED = parseAbiItem("event MintFeeUpdated(uint256 previousFee, uint256 newFee)");
 const BALANCER_CREATED = parseAbiItem("event BalancerCreated(address indexed creator, address indexed balancer, address indexed pool, bytes32 salt)");
 const managerFactoryAbi = [
   {type: "function", name: "managerCount", stateMutability: "view", inputs: [], outputs: [{type: "uint256"}]},
   {type: "function", name: "managerAt", stateMutability: "view", inputs: [{type: "uint256"}], outputs: [{type: "address"}]},
 ] as const;
+const mintFeeAbi = [{type: "function", name: "mintFee", stateMutability: "view", inputs: [], outputs: [{type: "uint256"}]}] as const;
 
 /** Mainnet contracts that mint Shapes for pools. ShapePacks mints a pack's Shapes into itself and
  *  names the caller as the pack's creator, which is how a manager's build is told from a purchase. */
-const SHAPE_PACKS = getAddress("0xf21514B090Da7dF4390803497d6ae673801E5cA7");
 const MANAGER_FACTORY = getAddress("0x4D86BAaE41b882AAE957D10452f494e95C8DE205");
 const BALANCER_FACTORIES = [
   "0x91C31Ad620555DE24e62290906aD1aA14C4CE281", "0x6F018fF718Ab5A4287F937e4e4729Aa65610f53b",
@@ -44,34 +44,36 @@ const EARLIER_POOLS = new Set([
 ]);
 const BALLS = "0xba48517cb5fa86430582898fd07b7e9d80cd1815";
 
-/** Blocks per getLogs request. Mints are sparse, so most ranges are small responses. */
-const LOG_SPAN = 100_000n;
-/** getLogs requests in flight at once. A free gateway refuses a burst ("Request exceeds defined limit"). */
-const LOG_CONCURRENCY = 3;
+const DAY = 86_400;
+/** The day view shows this many days; week and month views show the whole history. */
+export const DAY_WINDOW = 90;
 
-/** Run `jobs` with at most `limit` in flight, keeping their order. */
-async function pooled<T>(jobs: (() => Promise<T>)[], limit: number): Promise<T[]> {
-  const out = new Array<T>(jobs.length);
-  let next = 0;
-  await Promise.all(Array.from({length: Math.min(limit, jobs.length)}, async () => {
-    while (next < jobs.length) {
-      const i = next++;
-      out[i] = await jobs[i]!();
-    }
-  }));
-  return out;
+/** The site's indexer proxy (Ponder GraphQL). Mints come from it, not from chain logs. */
+const INDEXER = "/api/indexer";
+type Page<T> = {items: T[]; pageInfo: {hasNextPage: boolean; endCursor: string | null}};
+async function indexerPages<T>(field: string, where: string, fields: string, orderBy: string, limit: number): Promise<T[]> {
+  const out: T[] = [];
+  let after: string | null = null;
+  for (;;) {
+    const envelope: {data?: Record<string, Page<T>>} = await indexerQuery<Record<string, Page<T>>>(INDEXER, fetch,
+      `query Admin($after: String) { ${field}(where: ${where}, orderBy: "${orderBy}", orderDirection: "asc", limit: ${limit}, after: $after) { items { ${fields} } pageInfo { hasNextPage endCursor } } }`,
+      {after}, 20_000, true);
+    const page: Page<T> | undefined = envelope.data?.[field];
+    if (!page) throw new Error("The indexer returned no " + field);
+    out.push(...page.items);
+    if (!page.pageInfo.hasNextPage) return out;
+    after = page.pageInfo.endCursor;
+  }
 }
 
-const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
-
-/** One range's logs. A refused request is retried after a pause, then split in halves down to 1,000 blocks, so a
- *  throttled moment or a response-size limit narrows the request instead of failing the chart. */
+/** One range's logs. A refused request is retried after a pause, then split in halves, so a throttled
+ *  gateway or a range limit narrows the request instead of failing the chart. */
 async function rangeLogs<T>(read: (from: bigint, to: bigint) => Promise<T[]>, from: bigint, to: bigint, attempt = 0): Promise<T[]> {
   try {
     return await read(from, to);
   } catch (error) {
     if (attempt < 2) {
-      await pause(800 * 2 ** attempt);
+      await new Promise((r) => setTimeout(r, 800 * 2 ** attempt));
       return rangeLogs(read, from, to, attempt + 1);
     }
     if (to - from < 1_000n) throw error;
@@ -79,77 +81,72 @@ async function rangeLogs<T>(read: (from: bigint, to: bigint) => Promise<T[]>, fr
     return [...await rangeLogs(read, from, mid), ...await rangeLogs(read, mid + 1n, to)];
   }
 }
-const DAY = 86_400;
-/** The day view shows this many days; week and month views show the whole history. */
-export const DAY_WINDOW = 90;
 
-/** Every paid mint and mint fee from `fromBlock` through `toBlock`, each with its time (unix seconds)
- *  and source. Token 0 is the genesis Shape the constructor mints, not a sale, so it is left out. */
+type IndexedToken = {id: string; mintTxHash: string; mintedAt: string; mintedAtBlock: string};
+type IndexedActivity = {kind: string; txHash: string; actor: string; tokenIds: string[]};
+
+/** Every paid mint from `fromBlock` through `toBlock`, each with its time (unix seconds), source and the
+ *  fee it paid. Mints come from the indexer: a "mint" activity lists Shapes minted to a wallet, and
+ *  "packCreated"/"packExtended" list a pack's Shapes, of which those minted in that same transaction are
+ *  new. Token 0 is the genesis Shape the constructor mints, not a sale, so it is left out. The chain is
+ *  read only for what the indexer does not hold: the manager list, balancer addresses and fee changes. */
 export async function readMintHistory(shapes: Address, fromBlock: bigint, toBlock: bigint): Promise<MintHistory> {
-  const ranges: [bigint, bigint][] = [];
-  for (let from = fromBlock; from <= toBlock; from += LOG_SPAN) {
-    ranges.push([from, from + LOG_SPAN - 1n < toBlock ? from + LOG_SPAN - 1n : toBlock]);
-  }
-  // Every range of every event shares one small request pool.
-  type Read<T> = (from: bigint, to: bigint) => Promise<T[]>;
-  const jobs: (() => Promise<unknown[]>)[] = [];
-  const each = <T>(read: Read<T>): Promise<T[]> => {
-    const parts = ranges.map(([from, to]) => new Promise<T[]>((resolve, reject) => {
-      jobs.push(() => rangeLogs(read, from, to).then((logs) => (resolve(logs), logs), (error) => { reject(error); throw error; }));
-    }));
-    return Promise.all(parts).then((xs) => xs.flat());
-  };
-  const reads = [
-    each((from, to) => adminClient.getLogs({address: shapes, event: SHAPE_MINTED, fromBlock: from, toBlock: to})),
-    each((from, to) => adminClient.getLogs({address: shapes, event: MINT_FEE_ACCRUED, fromBlock: from, toBlock: to})),
-    each((from, to) => adminClient.getLogs({address: SHAPE_PACKS, event: PACK_CREATED, fromBlock: from, toBlock: to})),
-    each((from, to) => adminClient.getLogs({address: BALANCER_FACTORIES, event: BALANCER_CREATED, fromBlock: from, toBlock: to})),
-  ] as const;
-  const run = pooled(jobs, LOG_CONCURRENCY);
-  run.catch(() => undefined); // each read above carries its own rejection
-  const [minted, accrued, packs, balancerLogs, managers] = await Promise.all([
-    ...reads,
+  const [tokens, activities, managers, balancerLogs, feeLogs, currentFee] = await Promise.all([
+    indexerPages<IndexedToken>("tokens", "{}", "id mintTxHash mintedAt mintedAtBlock", "id", 500),
+    indexerPages<IndexedActivity>("activitys", '{kind_in: ["mint", "packCreated", "packExtended"]}', "kind txHash actor tokenIds", "orderKey", 250),
     adminClient.readContract({address: MANAGER_FACTORY, abi: managerFactoryAbi, functionName: "managerCount", blockNumber: toBlock})
       .then((n) => Promise.all(Array.from({length: Number(n)}, (_, i) =>
         adminClient.readContract({address: MANAGER_FACTORY, abi: managerFactoryAbi, functionName: "managerAt", args: [BigInt(i)], blockNumber: toBlock})))),
+    rangeLogs((from, to) => adminClient.getLogs({address: BALANCER_FACTORIES, event: BALANCER_CREATED, fromBlock: from, toBlock: to}), fromBlock, toBlock),
+    rangeLogs((from, to) => adminClient.getLogs({address: shapes, event: MINT_FEE_UPDATED, fromBlock: from, toBlock: to}), fromBlock, toBlock),
+    adminClient.readContract({address: shapes, abi: mintFeeAbi, functionName: "mintFee", blockNumber: toBlock}),
   ]);
   const managerSet = new Set(managers.map((a) => a.toLowerCase()));
   const balancerSet = new Set(balancerLogs.map((log) => log.args.balancer!.toLowerCase()));
-  const packCreator = new Map<bigint, string>();
-  for (const log of packs) for (const id of log.args.shapeIds ?? []) packCreator.set(id, log.args.creator!.toLowerCase());
-  const sourceOf = (tokenId: bigint, to: string): MintSource => {
-    const creator = packCreator.get(tokenId);
-    if (creator && managerSet.has(creator)) return "manager";
-    if (balancerSet.has(to) || (creator && balancerSet.has(creator))) return "balancer";
-    if (EARLIER_POOLS.has(to)) return "earlierPool";
-    if (to === BALLS) return "balls";
-    if (to === SHAPE_PACKS.toLowerCase()) return "pack";
+  // The indexer's mint row names only a transaction's first recipient, and one restock can mint to both the
+  // ape-ball pool and Balls. Mints to the known pool contracts are read by recipient (an indexed topic), so each
+  // of those Shapes gets its own recipient: one small filtered query.
+  const pools = [...EARLIER_POOLS, BALLS, ...balancerSet].map((a) => getAddress(a));
+  const poolMints = await rangeLogs((from, to) => adminClient.getLogs({address: shapes, event: SHAPE_MINTED, args: {to: pools}, fromBlock: from, toBlock: to}), fromBlock, toBlock);
+  const recipient = new Map(poolMints.map((log) => [String(log.args.tokenId), log.args.to!.toLowerCase()]));
+  const byId = new Map(tokens.map((t) => [t.id, t]));
+
+  // The fee in force at a block: the last change at or before it, else the fee before the first change.
+  const changes = feeLogs.map((log) => ({block: log.blockNumber, previous: log.args.previousFee!, fee: log.args.newFee!}))
+    .sort((a, b) => (a.block < b.block ? -1 : 1));
+  const feeAt = (block: bigint) => {
+    let fee = changes[0]?.previous ?? currentFee;
+    for (const c of changes) if (c.block <= block) fee = c.fee;
+    return fee;
+  };
+
+  const sourceOf = (kind: string, actor: string): MintSource => {
+    if (kind !== "mint") return managerSet.has(actor) ? "manager" : balancerSet.has(actor) ? "balancer" : "pack";
+    if (balancerSet.has(actor)) return "balancer";
+    if (EARLIER_POOLS.has(actor)) return "earlierPool";
+    if (actor === BALLS) return "balls";
     return "direct";
   };
 
-  const mintLogs = minted.filter((log) => log.args.tokenId !== 0n);
-  // Most RPCs return each log's block timestamp; read a block only where one is missing.
-  const known = new Map<bigint, number>();
-  for (const log of [...mintLogs, ...accrued]) {
-    const ts = (log as {blockTimestamp?: bigint | null}).blockTimestamp;
-    if (ts != null) known.set(log.blockNumber, Number(ts));
+  const mints: Mint[] = [];
+  const fees: MintFee[] = [];
+  const seen = new Set<string>();
+  for (const a of activities) {
+    const actor = a.actor.toLowerCase();
+    for (const id of a.tokenIds) {
+      const token = byId.get(id);
+      // A pack's Shapes are new only when they were minted in the transaction that packed them.
+      if (id === "0" || seen.has(id) || !token || (a.kind !== "mint" && token.mintTxHash !== a.txHash)) continue;
+      const block = BigInt(token.mintedAtBlock);
+      if (block < fromBlock || block > toBlock) continue;
+      seen.add(id);
+      const time = Number(token.mintedAt);
+      const source = sourceOf(a.kind, a.kind === "mint" ? recipient.get(id) ?? (EARLIER_POOLS.has(actor) || actor === BALLS || balancerSet.has(actor) ? "" : actor) : actor);
+      mints.push({time, source});
+      fees.push({time, amountWei: feeAt(block), source});
+    }
   }
-  const missing = [...new Set([...mintLogs, ...accrued].map((log) => log.blockNumber))].filter((n) => !known.has(n));
-  await pooled(missing.map((blockNumber) => async () => {
-    known.set(blockNumber, Number((await adminClient.getBlock({blockNumber})).timestamp));
-  }), LOG_CONCURRENCY);
-
-  const mints = mintLogs.map((log) => ({
-    time: known.get(log.blockNumber)!, source: sourceOf(log.args.tokenId!, log.args.to!.toLowerCase()),
-    tx: log.transactionHash, logIndex: log.logIndex,
-  }));
-  // A mint call emits its fee just before its ShapeMinted events, so a fee belongs to the next mint in its transaction.
-  const fees = accrued.map((log) => {
-    const next = mints.filter((m) => m.tx === log.transactionHash && m.logIndex > log.logIndex)
-      .sort((a, b) => a.logIndex - b.logIndex)[0];
-    return {time: known.get(log.blockNumber)!, amountWei: log.args.amountWei!, source: next?.source ?? "direct"};
-  });
-  return {mints: mints.map(({time, source}) => ({time, source})), fees};
+  return {mints, fees};
 }
 
 /** Start (unix seconds, UTC) of the day, ISO week (Monday) or month holding `t`. */
