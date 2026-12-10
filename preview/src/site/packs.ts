@@ -1,4 +1,4 @@
-import {createPublicClient, decodeEventLog, formatEther, http, parseAbi, zeroAddress, type Address, type PublicClient} from "viem";
+import {createPublicClient, decodeEventLog, formatEther, parseAbi, zeroAddress, type Address, type PublicClient} from "viem";
 import {mainnet, sepolia} from "viem/chains";
 import {shapesTransport} from "../chain/rpc";
 import {safeMetadataFromTokenURI} from "./ogArtwork";
@@ -91,8 +91,10 @@ export const packsShapesAbi = parseAbi([
   "function setApprovalForAll(address operator,bool approved)",
 ]);
 
+// Both networks read through the site's shared failover transport. A single free gateway throttles
+// bursts (HTTP 429), and one refused read would otherwise fail the whole Packs page load.
 const packsClients = {
-  1: createPublicClient({chain: mainnet, transport: http(PACKS_DEPLOYMENTS[1].rpc)}),
+  1: createPublicClient({chain: mainnet, transport: shapesTransport(1, PACKS_DEPLOYMENTS[1].rpc)}),
   11155111: createPublicClient({chain: sepolia, transport: shapesTransport(11155111, PACKS_DEPLOYMENTS[11155111].rpc)}),
 };
 export function packsClientFor(chainId: number): PublicClient {
