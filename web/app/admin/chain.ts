@@ -1,4 +1,4 @@
-import {createPublicClient, formatEther, http, type Address, type Hash} from "viem";
+import {createPublicClient, fallback, formatEther, http, type Address, type Hash} from "viem";
 import {mainnet} from "viem/chains";
 import {shapesAbi, type Deployment} from "@shared/chain/abi";
 
@@ -6,7 +6,8 @@ import {shapesAbi, type Deployment} from "@shared/chain/abi";
 // A reverse-name label or a value persisted in the browser is never an access credential.
 export const adminClient = createPublicClient({
   chain: mainnet,
-  transport: http("https://mainnet.gateway.tenderly.co"),
+  // Tenderly's two public gateways are throttled separately; the second also serves wide getLogs ranges.
+  transport: fallback([http("https://mainnet.gateway.tenderly.co"), http("https://gateway.tenderly.co/public/mainnet")]),
 });
 
 const ADMIN_NAME = "ripe0x.eth";
