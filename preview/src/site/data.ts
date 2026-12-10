@@ -302,12 +302,17 @@ export function siteTokenFromIndexedRow(row: IndexedToken, ownerTokenId: bigint 
 }
 
 // Calls per Multicall3 aggregate (or per concurrent fallback burst). 500 ownerOf calls fit one
-// eth_call comfortably; the per-token stage carries tokenURI payloads, so it uses fewer calls
+// eth_call comfortably, so the ID stage sends each chunk as exactly one eth_call (ONE_CALL); the per-token stage carries tokenURI payloads, so it uses fewer calls
 // per chunk (see TOKEN_CHUNK).
 const ID_CHUNK = 500;
 // Live tokens per per-token chunk. Each token is FIELDS.length calls, and tokenURI returns a
 // full SVG data URI, so the returndata per chunk is the binding constraint, not the call count.
 const TOKEN_CHUNK = 50;
+// Viem's default multicall batchSize splits a chunk into 1 KB sub-batches (about 28 ownerOf calls)
+// and sends them all at once: 18 parallel eth_calls per ID chunk, enough to trip a free gateway's
+// rate limit. 0 disables the split. The token stage keeps it, because tokenURI renders on chain
+// (about 1.5-1.9M gas each) and a whole token chunk would overrun node gas caps in one call.
+const ONE_CALL = 0;
 
 interface ReadCall {
   address: `0x${string}`;
@@ -352,6 +357,7 @@ async function batchRead(
   viaMulticall: boolean,
   chunkSize: number,
   delayMs: number,
+  batchSize?: number,
 ): Promise<ReadResult[]> {
   const parts = chunk(calls, chunkSize);
   const out: ReadResult[] = [];
@@ -364,8 +370,9 @@ async function batchRead(
       const multicall = publicClient.multicall as unknown as (args: {
         contracts: ReadCall[];
         allowFailure: true;
+        batchSize?: number;
       }) => Promise<ReadResult[]>;
-      out.push(...(await multicall({contracts: part, allowFailure: true})));
+      out.push(...(await multicall({contracts: part, allowFailure: true, batchSize})));
       continue;
     }
     for (const call of part) {
@@ -643,6 +650,7 @@ async function loadSiteFromChain(
     viaMulticall,
     ID_CHUNK,
     delayMs,
+    ONE_CALL,
   );
 
   // ownerOf reverts for burned ids; those drop out of the live set.

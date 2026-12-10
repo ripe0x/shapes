@@ -79,6 +79,10 @@ export function PacksView({dep, data, onConnect, onShapesChanged, onOpenPack, on
   const walletRef = React.useRef({address, chainId});
   walletRef.current = {address, chainId};
   const loadGeneration = React.useRef(0);
+  // Contract settings do not depend on the wallet. Connecting a wallet changes the address (and the
+  // chain) and reruns the load below; reuse the settings read for the same deployment and reload
+  // count so that only wallet discovery runs again. A failed read is dropped, so RETRY reads afresh.
+  const settingsRead = React.useRef<{key: string; read: Promise<Settings>} | null>(null);
   const pendingDetails = React.useRef(new Set<bigint>());
   const loadedWalletKey = React.useRef<string | null>(null);
   const loadingMoreLock = React.useRef(false);
@@ -190,25 +194,35 @@ export function PacksView({dep, data, onConnect, onShapesChanged, onOpenPack, on
     setLoading(!!address);
     setLoadError(null);
     setLoadingMore(false);
+    const settingsKey = `${PACKS_CHAIN_ID}:${PACKS_ADDRESS}:${PACKS_SHAPES}:${PACKS_RENDERER}:${reload}`;
+    if (settingsRead.current?.key !== settingsKey) {
+      const read = (async (): Promise<Settings> => {
+        const [packCode, rendererCode] = await Promise.all([
+          packsClient.getCode({address: PACKS_ADDRESS}), packsClient.getCode({address: PACKS_RENDERER}),
+        ]);
+        if (!packCode || packCode === "0x" || !rendererCode || rendererCode === "0x") throw new Error(`The ${networkName} Packs deployment is not visible at the supplied contract addresses yet. Retry after deployment confirmation.`);
+        const [linkedShapes, linkedRenderer, minimum, totalMinted, denominationCount, mintFee, previewCardLimit] = await packsClient.multicall({contracts: [
+          {address: PACKS_ADDRESS, abi: packsAbi, functionName: "shapes"},
+          {address: PACKS_ADDRESS, abi: packsAbi, functionName: "renderer"},
+          {address: PACKS_ADDRESS, abi: packsAbi, functionName: "MIN_PACK_VALUE"},
+          {address: PACKS_ADDRESS, abi: packsAbi, functionName: "totalMinted"},
+          {address: PACKS_SHAPES, abi: packsShapesAbi, functionName: "denominationCount"},
+          {address: PACKS_SHAPES, abi: packsShapesAbi, functionName: "mintFee"},
+          {address: PACKS_ADDRESS, abi: packsAbi, functionName: "previewCardLimit"},
+        ], allowFailure: false});
+        if (!same(linkedShapes, PACKS_SHAPES)) throw new Error("The Packs contract points to an unexpected Shapes contract.");
+        if (!same(linkedRenderer, PACKS_RENDERER)) throw new Error("The Packs contract points to an unexpected pack renderer.");
+        const denominations = await packsClient.multicall({contracts: Array.from({length: denominationCount}, (_, i) => ({
+          address: PACKS_SHAPES, abi: packsShapesAbi, functionName: "denominationAt", args: [i],
+        } as const)), allowFailure: false});
+        return {minimum, totalMinted, denominations, mintFee, previewCardLimit};
+      })();
+      settingsRead.current = {key: settingsKey, read};
+      read.catch(() => { if (settingsRead.current?.read === read) settingsRead.current = null; });
+    }
+    const readSettings = settingsRead.current!.read;
     (async () => {
-      const [packCode, rendererCode] = await Promise.all([
-        packsClient.getCode({address: PACKS_ADDRESS}), packsClient.getCode({address: PACKS_RENDERER}),
-      ]);
-      if (!packCode || packCode === "0x" || !rendererCode || rendererCode === "0x") throw new Error(`The ${networkName} Packs deployment is not visible at the supplied contract addresses yet. Retry after deployment confirmation.`);
-      const [linkedShapes, linkedRenderer, minimum, totalMinted, denominationCount, mintFee, previewCardLimit] = await packsClient.multicall({contracts: [
-        {address: PACKS_ADDRESS, abi: packsAbi, functionName: "shapes"},
-        {address: PACKS_ADDRESS, abi: packsAbi, functionName: "renderer"},
-        {address: PACKS_ADDRESS, abi: packsAbi, functionName: "MIN_PACK_VALUE"},
-        {address: PACKS_ADDRESS, abi: packsAbi, functionName: "totalMinted"},
-        {address: PACKS_SHAPES, abi: packsShapesAbi, functionName: "denominationCount"},
-        {address: PACKS_SHAPES, abi: packsShapesAbi, functionName: "mintFee"},
-        {address: PACKS_ADDRESS, abi: packsAbi, functionName: "previewCardLimit"},
-      ], allowFailure: false});
-      if (!same(linkedShapes, PACKS_SHAPES)) throw new Error("The Packs contract points to an unexpected Shapes contract.");
-      if (!same(linkedRenderer, PACKS_RENDERER)) throw new Error("The Packs contract points to an unexpected pack renderer.");
-      const denominations = await packsClient.multicall({contracts: Array.from({length: denominationCount}, (_, i) => ({
-        address: PACKS_SHAPES, abi: packsShapesAbi, functionName: "denominationAt", args: [i],
-      } as const)), allowFailure: false});
+      const {minimum, totalMinted, denominations, mintFee, previewCardLimit} = await readSettings;
       if (!active || generation !== loadGeneration.current) return;
       setSettings({minimum, totalMinted, denominations, mintFee, previewCardLimit});
       const discover = (scan: boolean) => address
