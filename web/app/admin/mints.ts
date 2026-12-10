@@ -44,8 +44,41 @@ const EARLIER_POOLS = new Set([
 ]);
 const BALLS = "0xba48517cb5fa86430582898fd07b7e9d80cd1815";
 
-/** Blocks per getLogs request. Mints are sparse; requests run in parallel. */
+/** Blocks per getLogs request. Mints are sparse, so most ranges are small responses. */
 const LOG_SPAN = 100_000n;
+/** getLogs requests in flight at once. A free gateway refuses a burst ("Request exceeds defined limit"). */
+const LOG_CONCURRENCY = 3;
+
+/** Run `jobs` with at most `limit` in flight, keeping their order. */
+async function pooled<T>(jobs: (() => Promise<T>)[], limit: number): Promise<T[]> {
+  const out = new Array<T>(jobs.length);
+  let next = 0;
+  await Promise.all(Array.from({length: Math.min(limit, jobs.length)}, async () => {
+    while (next < jobs.length) {
+      const i = next++;
+      out[i] = await jobs[i]!();
+    }
+  }));
+  return out;
+}
+
+const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/** One range's logs. A refused request is retried after a pause, then split in halves down to 1,000 blocks, so a
+ *  throttled moment or a response-size limit narrows the request instead of failing the chart. */
+async function rangeLogs<T>(read: (from: bigint, to: bigint) => Promise<T[]>, from: bigint, to: bigint, attempt = 0): Promise<T[]> {
+  try {
+    return await read(from, to);
+  } catch (error) {
+    if (attempt < 2) {
+      await pause(800 * 2 ** attempt);
+      return rangeLogs(read, from, to, attempt + 1);
+    }
+    if (to - from < 1_000n) throw error;
+    const mid = from + (to - from) / 2n;
+    return [...await rangeLogs(read, from, mid), ...await rangeLogs(read, mid + 1n, to)];
+  }
+}
 const DAY = 86_400;
 /** The day view shows this many days; week and month views show the whole history. */
 export const DAY_WINDOW = 90;
@@ -57,12 +90,25 @@ export async function readMintHistory(shapes: Address, fromBlock: bigint, toBloc
   for (let from = fromBlock; from <= toBlock; from += LOG_SPAN) {
     ranges.push([from, from + LOG_SPAN - 1n < toBlock ? from + LOG_SPAN - 1n : toBlock]);
   }
-  const each = <T>(read: (from: bigint, to: bigint) => Promise<T[]>) => Promise.all(ranges.map(([from, to]) => read(from, to))).then((xs) => xs.flat());
-  const [minted, accrued, packs, balancerLogs, managers] = await Promise.all([
+  // Every range of every event shares one small request pool.
+  type Read<T> = (from: bigint, to: bigint) => Promise<T[]>;
+  const jobs: (() => Promise<unknown[]>)[] = [];
+  const each = <T>(read: Read<T>): Promise<T[]> => {
+    const parts = ranges.map(([from, to]) => new Promise<T[]>((resolve, reject) => {
+      jobs.push(() => rangeLogs(read, from, to).then((logs) => (resolve(logs), logs), (error) => { reject(error); throw error; }));
+    }));
+    return Promise.all(parts).then((xs) => xs.flat());
+  };
+  const reads = [
     each((from, to) => adminClient.getLogs({address: shapes, event: SHAPE_MINTED, fromBlock: from, toBlock: to})),
     each((from, to) => adminClient.getLogs({address: shapes, event: MINT_FEE_ACCRUED, fromBlock: from, toBlock: to})),
     each((from, to) => adminClient.getLogs({address: SHAPE_PACKS, event: PACK_CREATED, fromBlock: from, toBlock: to})),
     each((from, to) => adminClient.getLogs({address: BALANCER_FACTORIES, event: BALANCER_CREATED, fromBlock: from, toBlock: to})),
+  ] as const;
+  const run = pooled(jobs, LOG_CONCURRENCY);
+  run.catch(() => undefined); // each read above carries its own rejection
+  const [minted, accrued, packs, balancerLogs, managers] = await Promise.all([
+    ...reads,
     adminClient.readContract({address: MANAGER_FACTORY, abi: managerFactoryAbi, functionName: "managerCount", blockNumber: toBlock})
       .then((n) => Promise.all(Array.from({length: Number(n)}, (_, i) =>
         adminClient.readContract({address: MANAGER_FACTORY, abi: managerFactoryAbi, functionName: "managerAt", args: [BigInt(i)], blockNumber: toBlock})))),
@@ -89,9 +135,9 @@ export async function readMintHistory(shapes: Address, fromBlock: bigint, toBloc
     if (ts != null) known.set(log.blockNumber, Number(ts));
   }
   const missing = [...new Set([...mintLogs, ...accrued].map((log) => log.blockNumber))].filter((n) => !known.has(n));
-  await Promise.all(missing.map(async (blockNumber) => {
+  await pooled(missing.map((blockNumber) => async () => {
     known.set(blockNumber, Number((await adminClient.getBlock({blockNumber})).timestamp));
-  }));
+  }), LOG_CONCURRENCY);
 
   const mints = mintLogs.map((log) => ({
     time: known.get(log.blockNumber)!, source: sourceOf(log.args.tokenId!, log.args.to!.toLowerCase()),
