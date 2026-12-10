@@ -3,7 +3,7 @@
 import {useEffect, useMemo, useRef, useState, type KeyboardEvent} from "react";
 import {formatEther, type Address} from "viem";
 import {describeTxError} from "@shared/site/errors";
-import {DAY_WINDOW, bucketMints, periodLabel, readMintHistory, tickLabel, yTicks, type MintBucket, type MintHistory, type MintUnit} from "./mints";
+import {DAY_WINDOW, bucketMints, bySource, periodLabel, readMintHistory, tickLabel, yTicks, type MintBucket, type MintHistory, type MintUnit} from "./mints";
 import styles from "./admin.module.css";
 
 const UNITS: [MintUnit, string][] = [["day", "Day"], ["week", "Week"], ["month", "Month"]];
@@ -25,20 +25,24 @@ const ether = (wei: bigint) => {
 };
 const tickEther = (v: number) => v.toLocaleString("en-US", {maximumFractionDigits: 6});
 
-/** A column with a 4px rounded top and a square base, as an SVG path. */
-function column(x: number, y: number, w: number, h: number) {
-  const r = Math.min(4, w / 2, h);
+/** A column with a 4px rounded top (square when `square`) and a square base, as an SVG path. */
+function column(x: number, y: number, w: number, h: number, square = false) {
+  const r = square ? 0 : Math.min(4, w / 2, h);
   return `M${x},${y + h}V${y + r}Q${x},${y} ${x + r},${y}H${x + w - r}Q${x + w},${y} ${x + w},${y + r}V${y + h}Z`;
 }
 
-/** One measure per period as columns, with a hover and keyboard readout. */
-function Columns({buckets, unit, value, label, tick, name}: {
+/** One series stacked on another: `lower` of each column's value, then the rest above it. */
+type Stack = {lower: (b: MintBucket) => number; lowerName: string; upperName: string};
+
+/** One measure per period as columns, optionally split in two, with a hover and keyboard readout. */
+function Columns({buckets, unit, value, label, tick, name, stack}: {
   buckets: MintBucket[];
   unit: MintUnit;
   value: (b: MintBucket) => number;
   label: (b: MintBucket) => string;
   tick: (v: number) => string;
   name: string;
+  stack?: Stack;
 }) {
   // The readout belongs to the period view it was made in; switching views clears it.
   const [pick, setPick] = useState<{unit: MintUnit; i: number} | null>(null);
@@ -96,8 +100,15 @@ function Columns({buckets, unit, value, label, tick, name}: {
       </g>)}
       {buckets.map((b, i) => {
         const x = PAD.left + slot * i + (slot - barW) / 2;
-        return <g key={b.start}>
-          {values[i] > 0 && <path className={active === i ? styles.barActive : styles.bar} d={column(x, yOf(values[i]), barW, (values[i] / top) * plotH)} />}
+        const lower = stack ? stack.lower(b) : 0;
+        const upper = values[i] - lower;
+        // Stacked parts are split by a 2px surface gap; only the top part has a rounded end.
+        const lowH = (lower / top) * plotH;
+        const upH = Math.max(0, (upper / top) * plotH - (lower > 0 ? GAP : 0));
+        return <g key={b.start} className={active === i ? styles.markActive : undefined}>
+          {!stack && values[i] > 0 && <path className={active === i ? styles.barActive : styles.bar} d={column(x, yOf(values[i]), barW, (values[i] / top) * plotH)} />}
+          {stack && lower > 0 && <path className={styles.seriesA} d={column(x, yOf(lower), barW, lowH, upper > 0)} />}
+          {stack && upper > 0 && <path className={styles.seriesB} d={column(x, yOf(values[i]), barW, upH)} />}
           {labelled(i) && <text className={styles.axis} x={x + barW / 2} y={HEIGHT - 8} textAnchor="middle">{tickLabel(b.start, unit)}</text>}
           <rect className={styles.hit} x={PAD.left + slot * i} y={PAD.top} width={slot} height={plotH} onPointerEnter={() => setActive(i)} />
         </g>;
@@ -105,8 +116,15 @@ function Columns({buckets, unit, value, label, tick, name}: {
       {values[peak] > 0 && active === null && <text className={styles.peak} x={PAD.left + slot * peak + slot / 2}
         y={yOf(values[peak]) - 6} textAnchor="middle">{label(buckets[peak])}</text>}
     </svg>}
-    {hovered && <div className={styles.tip} style={{left: Math.min(Math.max(tipLeft, 80), width - 80), top: Math.max(0, yOf(value(hovered)) - 56)}} aria-live="polite">
+    {hovered && <div className={styles.tip} style={{left: Math.min(Math.max(tipLeft, 80), width - 80), top: Math.max(0, yOf(value(hovered)) - (stack ? 96 : 56))}} aria-live="polite">
       <strong>{label(hovered)}</strong><span>{periodLabel(hovered.start, unit)}</span>
+      {stack && <>
+        <span className={styles.tipRow}><i className={styles.keyA} />{count(stack.lower(hovered))} {stack.lowerName.toLowerCase()}</span>
+        <span className={styles.tipRow}><i className={styles.keyB} />{count(value(hovered) - stack.lower(hovered))} {stack.upperName.toLowerCase()}</span>
+      </>}
+    </div>}
+    {stack && <div className={styles.legend}>
+      <span><i className={styles.swatchA} />{stack.lowerName}</span><span><i className={styles.swatchB} />{stack.upperName}</span>
     </div>}
   </div>;
 }
@@ -131,6 +149,13 @@ export function MintChart({shapes, fromBlock, toBlock}: {shapes: Address; fromBl
   const totalWei = history?.fees.reduce((sum, fee) => sum + fee.amountWei, 0n) ?? 0n;
   const windowMints = buckets.reduce((sum, b) => sum + b.count, 0);
   const windowWei = buckets.reduce((sum, b) => sum + b.feesWei, 0n);
+  // The day view covers its window; week and month views cover everything since launch.
+  const since = unit === "day" && buckets.length ? buckets[0].start : 0;
+  const sources = history ? bySource(history, since) : [];
+  const remints = sources.filter((s) => s.remint).reduce((sum, s) => sum + s.count, 0);
+  const sourceMints = sources.reduce((sum, s) => sum + s.count, 0);
+  const remintWei = sources.filter((s) => s.remint).reduce((sum, s) => sum + s.feesWei, 0n);
+  const pct = (part: number, whole: number) => (whole ? `${((part / whole) * 100).toFixed(1)}%` : "0%");
   const empty = !history || (history.mints.length === 0 && history.fees.length === 0);
   const status = error ? <p role="alert">Could not read mints: {error}</p>
     : !history ? <p>Reading mints from mainnet…</p>
@@ -165,11 +190,30 @@ export function MintChart({shapes, fromBlock, toBlock}: {shapes: Address; fromBl
       {table && !status && <table className={styles.table}>
         <thead><tr>
           <th scope="col">{unit === "month" ? "Month" : unit === "week" ? "Week of" : "Day"}</th>
-          <th scope="col">Minted</th><th scope="col">Revenue (ETH)</th>
+          <th scope="col">Minted</th><th scope="col">Reminting</th><th scope="col">Revenue (ETH)</th>
         </tr></thead>
         <tbody>{[...buckets].reverse().map((b) => <tr key={b.start}>
-          <td>{periodLabel(b.start, unit).replace(/^Week of /, "")}</td><td>{count(b.count)}</td><td>{ether(b.feesWei)}</td>
+          <td>{periodLabel(b.start, unit).replace(/^Week of /, "")}</td><td>{count(b.count)}</td><td>{count(b.remint)}</td><td>{ether(b.feesWei)}</td>
         </tr>)}</tbody>
+      </table>}
+    </section>
+    <section className={styles.chartCard}>
+      <div className={styles.chartHead}><h3>Reminting: Shapes minted by pools restocking</h3>{history && !empty && <span>
+        <strong>{count(remints)}</strong> of {count(sourceMints)} ({pct(remints, sourceMints)}) {unit === "day" ? "in this window" : "since launch"}
+      </span>}</div>
+      <p className={styles.cardNote}>Reminting counts Shapes minted by FWA pack managers, pool balancers and the earlier FWA pool contracts to restock what they list. Everything else is other mints.</p>
+      {status ?? <Columns buckets={buckets} unit={unit} name="Shapes minted, reminting and other" value={(b) => b.count}
+        label={(b) => `${count(b.count)} minted`} tick={count}
+        stack={{lower: (b) => b.remint, lowerName: "Reminting", upperName: "Other mints"}} />}
+      {!status && <table className={styles.table}>
+        <thead><tr><th scope="col">Source</th><th scope="col">Minted</th><th scope="col">Share</th><th scope="col">Revenue (ETH)</th></tr></thead>
+        <tbody>
+          {sources.map((s) => <tr key={s.source}>
+            <td><span className={styles.sourceName}><i className={s.remint ? styles.swatchA : styles.swatchB} />{s.label}</span><span className={styles.sourceNote}>{s.note}</span></td>
+            <td>{count(s.count)}</td><td>{pct(s.count, sourceMints)}</td><td>{ether(s.feesWei)}</td>
+          </tr>)}
+          <tr className={styles.totalRow}><td>Reminting total</td><td>{count(remints)}</td><td>{pct(remints, sourceMints)}</td><td>{ether(remintWei)}</td></tr>
+        </tbody>
       </table>}
     </section>
   </>;

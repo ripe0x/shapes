@@ -56,6 +56,21 @@
 .peak { fill: #171715; font-size: 12px; }
 .bar { fill: #171715; }
 .barActive { fill: #68675f; }
+.seriesA { fill: #257de0; }
+.seriesB { fill: #f47230; }
+.markActive .seriesA, .markActive .seriesB { opacity: .75; }
+.legend { display: flex; gap: 20px; padding: 8px 0 4px 56px; color: #53534b; font-size: 12px; }
+.legend span, .sourceName, .tipRow { display: inline-flex; align-items: center; gap: 8px; }
+.swatchA, .swatchB { width: 10px; height: 10px; border-radius: 2px; display: inline-block; flex: none; }
+.swatchA { background: #257de0; }
+.swatchB { background: #f47230; }
+.keyA, .keyB { width: 10px; height: 2px; display: inline-block; }
+.keyA { background: #257de0; }
+.keyB { background: #f47230; }
+.tip .tipRow { color: #53534b; font-size: 11px; }
+.cardNote { color: #77766d; font-size: 12px; margin: 8px 0 0; max-width: 70ch; }
+.sourceNote { display: block; color: #77766d; font-size: 11px; margin-top: 2px; }
+.totalRow td { font-weight: 500; border-bottom: 0; }
 .hit { fill: transparent; }
 .tip { position: absolute; transform: translateX(-50%); pointer-events: none; background: white; border: 1px solid #d7d5cc; padding: 8px 12px; display: flex; flex-direction: column; gap: 2px; white-space: nowrap; box-shadow: 0 2px 8px rgb(0 0 0 / 6%); }
 .tip strong { font-size: 16px; }
@@ -64,7 +79,7 @@
 .table { width: 100%; border-collapse: collapse; margin-bottom: 12px; font-variant-numeric: tabular-nums; }
 .table th { text-align: left; color: #77766d; font-size: 11px; font-weight: 400; text-transform: uppercase; letter-spacing: .09em; padding: 8px 0; border-bottom: 1px solid #e6e4dc; }
 .table td { padding: 8px 0; border-bottom: 1px solid #e6e4dc; }
-.table th:not(:first-child), .table td:not(:first-child) { text-align: right; }
+.table th:not(:first-child), .table td:not(:first-child) { text-align: right; padding-left: 16px; white-space: nowrap; vertical-align: top; }
 @media (max-width: 700px) {
   .content { padding-top: 40px; }
   .summary { grid-template-columns: 1fr; }
