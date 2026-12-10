@@ -11,6 +11,7 @@ import {bufferGas, awaitSuccessfulReceipt} from "@shared/site/tx";
 import {describeTxError} from "@shared/site/errors";
 import {useShapesDeployment} from "../ShapesProviders";
 import {adminClient, canAccessAdmin, eth, readAdminIdentity, readAdminSnapshot, sameAddress, type AdminSnapshot, type FeeBalance} from "./chain";
+import {MintChart} from "./MintChart";
 import styles from "./admin.module.css";
 
 type Gate = "disconnected" | "checking" | "denied" | "ready" | "error";
@@ -199,6 +200,7 @@ export function AdminDashboard() {
           <div><span>Current recipient available</span><strong>{eth(snapshot.balances.find((row) => row.current)?.amountWei ?? 0n)}</strong></div>
           <div><span>Mint fee per Shape</span><strong>{eth(snapshot.mintFeeWei)}</strong></div>
         </section>
+        <MintChart shapes={dep.shapes} fromBlock={BigInt(dep.fromBlock!)} toBlock={snapshot.blockNumber} />
         <div className={styles.sectionTitle}><h2>Available to withdraw</h2><button onClick={() => address && refresh(address)} disabled={busy}>Refresh</button></div>
         <p className={styles.context}>Withdrawals pay the recorded recipient, regardless of which wallet submits the transaction.</p>
         <section className={styles.card}>
