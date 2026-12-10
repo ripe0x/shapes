@@ -2,13 +2,13 @@ import {getAddress, parseAbiItem, type Address} from "viem";
 import {adminClient} from "./chain";
 
 export type MintUnit = "day" | "week" | "month";
-/** Who a mint was for. The first three are pools restocking inventory they already run ("reminting"). */
+/** Who a mint was for. The first four are pools restocking inventory they already run ("reminting"). */
 export type MintSource = "manager" | "balancer" | "earlierPool" | "balls" | "pack" | "direct";
 export const SOURCES: {source: MintSource; label: string; remint: boolean; note: string}[] = [
   {source: "manager", label: "FWA pack managers", remint: true, note: "Packs built by PackManager clones from the manager factory"},
   {source: "balancer", label: "Pool balancers", remint: true, note: "Prize restocks by community pool balancers"},
   {source: "earlierPool", label: "Earlier FWA pools", remint: true, note: "Restocks by the ape-ball pool and pool 0xCDC1…636b contracts"},
-  {source: "balls", label: "Balls NFT", remint: false, note: "Shapes minted into the Balls contract"},
+  {source: "balls", label: "Balls NFT", remint: true, note: "Shapes minted into the Balls contract, alongside the ape-ball pool's restocks"},
   {source: "pack", label: "Packs bought", remint: false, note: "Packs created on ShapePacks by any other wallet or contract"},
   {source: "direct", label: "Direct mints", remint: false, note: "Shapes minted to any other address"},
 ];

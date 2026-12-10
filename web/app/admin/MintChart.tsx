@@ -201,7 +201,7 @@ export function MintChart({shapes, fromBlock, toBlock}: {shapes: Address; fromBl
       <div className={styles.chartHead}><h3>Reminting: Shapes minted by pools restocking</h3>{history && !empty && <span>
         <strong>{count(remints)}</strong> of {count(sourceMints)} ({pct(remints, sourceMints)}) {unit === "day" ? "in this window" : "since launch"}
       </span>}</div>
-      <p className={styles.cardNote}>Reminting counts Shapes minted by FWA pack managers, pool balancers and the earlier FWA pool contracts to restock what they list. Everything else is other mints.</p>
+      <p className={styles.cardNote}>Reminting counts Shapes minted by FWA pack managers, pool balancers, the earlier FWA pool contracts and the Balls NFT to restock what they list. Everything else is other mints.</p>
       {status ?? <Columns buckets={buckets} unit={unit} name="Shapes minted, reminting and other" value={(b) => b.count}
         label={(b) => `${count(b.count)} minted`} tick={count}
         stack={{lower: (b) => b.remint, lowerName: "Reminting", upperName: "Other mints"}} />}
