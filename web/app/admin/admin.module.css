@@ -43,6 +43,12 @@
 .segmented button + button { border-left: 0; }
 .page .segmented button[aria-pressed="true"] { background: #171715; color: white; border-color: #171715; }
 .chart { position: relative; padding: 16px 0 4px; }
+.chartCard { background: white; border: 1px solid #d7d5cc; padding: 20px 24px 8px; margin-top: 16px; font-size: 13px; }
+.chartCard > p { padding: 13px 0; color: #77766d; }
+.chartHead { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
+.chartHead h3 { margin: 0; font-size: 11px; font-weight: 400; color: #77766d; text-transform: uppercase; letter-spacing: .09em; }
+.chartHead span { color: #77766d; font-size: 12px; }
+.chartHead strong { color: #171715; font-weight: 500; }
 .chart svg { display: block; overflow: visible; }
 .chart svg:focus-visible { outline: 1px solid #171715; outline-offset: 4px; }
 .grid { stroke: #e6e4dc; stroke-width: 1; shape-rendering: crispEdges; }
@@ -58,7 +64,7 @@
 .table { width: 100%; border-collapse: collapse; margin-bottom: 12px; font-variant-numeric: tabular-nums; }
 .table th { text-align: left; color: #77766d; font-size: 11px; font-weight: 400; text-transform: uppercase; letter-spacing: .09em; padding: 8px 0; border-bottom: 1px solid #e6e4dc; }
 .table td { padding: 8px 0; border-bottom: 1px solid #e6e4dc; }
-.table th:last-child, .table td:last-child { text-align: right; }
+.table th:not(:first-child), .table td:not(:first-child) { text-align: right; }
 @media (max-width: 700px) {
   .content { padding-top: 40px; }
   .summary { grid-template-columns: 1fr; }
