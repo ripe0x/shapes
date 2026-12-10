@@ -5,7 +5,8 @@ import {mainnet} from "viem/chains";
 import {useAccount, useSwitchChain, useWriteContract} from "wagmi";
 import {renderPack, type PackCard} from "shapes-render/pack";
 import type {Deployment} from "../chain/abi";
-import {packsAbi, packsGasBudget} from "./packs";
+import {PACKS_DEPLOYMENTS, packsAbi, packsGasBudget} from "./packs";
+import {shapesTransport} from "../chain/rpc";
 import {awaitSuccessfulReceipt, bufferGas} from "./tx";
 import {describeTxError} from "./errors";
 import {Section, txUrl} from "./ui";
@@ -18,7 +19,9 @@ import {
   parseFwaSession, reconcileFwaSession, sessionKey, type FwaSession, type FwaSettings, type Plan,
 } from "./fwa";
 
-const mainnetClient = createPublicClient({chain: mainnet, transport: http("https://mainnet.gateway.tenderly.co", {retryCount: 3, retryDelay: 1_000})});
+// Reads go through the site's shared failover transport: a single free gateway throttles bursts
+// (HTTP 429), and one refused read would otherwise fail the whole pool check.
+const mainnetClient = createPublicClient({chain: mainnet, transport: shapesTransport(1, PACKS_DEPLOYMENTS[1].rpc)});
 const eth = (v: bigint | string) => formatEther(BigInt(v));
 const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 const isLocalFork = (dep: Deployment) => {
