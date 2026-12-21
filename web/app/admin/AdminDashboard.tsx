@@ -220,9 +220,10 @@ export function AdminDashboard() {
         </section>}
         {txHash && <p className={styles.tx}>Transaction: <a href={`https://etherscan.io/tx/${txHash}`} target="_blank" rel="noreferrer">{txHash}</a></p>}
         {error && <p className={styles.error} role="alert">{error}</p>}
-        <div className={styles.sectionTitle}><h2>Past withdrawals</h2><span>{snapshot.withdrawals.length} total</span></div>
+        <div className={styles.sectionTitle}><h2>Past withdrawals</h2><span>{snapshot.withdrawals ? `${snapshot.withdrawals.length} total` : ""}</span></div>
         <section className={styles.card}>
-          {snapshot.withdrawals.length === 0 ? <p>No withdrawals recorded since deployment.</p>
+          {!snapshot.withdrawals ? <p>History unavailable: the RPC refused the log range.</p>
+            : snapshot.withdrawals.length === 0 ? <p>No withdrawals recorded since deployment.</p>
             : <div className={styles.history}>{snapshot.withdrawals.map((row) => <div className={styles.historyRow} key={`${row.transactionHash}-${row.logIndex}`}>
                 <strong>{eth(row.amountWei)}</strong><AddressLink address={row.recipient} />
                 <a href={`https://etherscan.io/tx/${row.transactionHash}`} target="_blank" rel="noreferrer">Block {row.blockNumber.toString()} ↗</a>

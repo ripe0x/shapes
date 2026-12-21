@@ -11,6 +11,7 @@ export const adminClient = createPublicClient({
 });
 
 const ADMIN_NAME = "ripe0x.eth";
+const FEES_WITHDRAWN = shapesAbi.find((item) => item.type === "event" && item.name === "FeesWithdrawn") as Extract<typeof shapesAbi[number], {type: "event"; name: "FeesWithdrawn"}>;
 
 export type FeeBalance = {recipient: Address; amountWei: bigint; current: boolean};
 export type Withdrawal = {
@@ -30,7 +31,8 @@ export type AdminSnapshot = {
   positions: readonly [Address, boolean];
   market: readonly [Address, boolean];
   balances: FeeBalance[];
-  withdrawals: Withdrawal[];
+  /** Null when the RPC refuses the log range; history is display only. */
+  withdrawals: Withdrawal[] | null;
   blockNumber: bigint;
 };
 
@@ -64,39 +66,37 @@ export async function readAdminSnapshot(
   if (!canAccessAdmin(wallet, ensAddress ?? undefined, admin)) throw new Error("This wallet is not the current Shapes admin for ripe0x.eth.");
 
   const blockNumber = await adminClient.getBlockNumber();
-  const fromBlock = BigInt(dep.fromBlock!);
-  const [feeRecipient, pendingWei, mintFeeWei, presentationLocked, positions, market, recipientEvents, withdrawalEvents] = await Promise.all([
+  const [feeRecipient, pendingWei, mintFeeWei, presentationLocked, positions, market, withdrawals] = await Promise.all([
     adminClient.readContract({address: dep.shapes, abi: shapesAbi, functionName: "feeRecipient", blockNumber}),
     adminClient.readContract({address: dep.shapes, abi: shapesAbi, functionName: "pendingFees", blockNumber}),
     adminClient.readContract({address: dep.shapes, abi: shapesAbi, functionName: "mintFee", blockNumber}),
     adminClient.readContract({address: dep.shapes, abi: shapesAbi, functionName: "presentationLocked", blockNumber}),
     adminClient.readContract({address: dep.shapes, abi: shapesAbi, functionName: "positions", blockNumber}),
     adminClient.readContract({address: dep.shapes, abi: shapesAbi, functionName: "market", blockNumber}),
-    adminClient.getLogs({address: dep.shapes, event: shapesAbi.find((item) => item.type === "event" && item.name === "FeeRecipientUpdated") as Extract<typeof shapesAbi[number], {type: "event"; name: "FeeRecipientUpdated"}>, fromBlock, toBlock: blockNumber}),
-    adminClient.getLogs({address: dep.shapes, event: shapesAbi.find((item) => item.type === "event" && item.name === "FeesWithdrawn") as Extract<typeof shapesAbi[number], {type: "event"; name: "FeesWithdrawn"}>, fromBlock, toBlock: blockNumber}),
+    readWithdrawals(dep, blockNumber),
   ]);
-
-  const recipients = new Map<string, Address>();
-  const addRecipient = (address: Address) => recipients.set(address.toLowerCase(), address);
-  addRecipient(feeRecipient);
-  for (const event of recipientEvents) {
-    if (event.args.previousRecipient) addRecipient(event.args.previousRecipient);
-    if (event.args.newRecipient) addRecipient(event.args.newRecipient);
+  const owedWei = await adminClient.readContract({address: dep.shapes, abi: shapesAbi, functionName: "feesOwedTo", args: [feeRecipient], blockNumber});
+  // Fees owed to earlier recipients are pendingFees minus the current recipient's share. Finding who they
+  // are needs FeeRecipientUpdated logs, which free RPCs no longer serve over the full range, so a gap
+  // blocks withdrawals instead of guessing.
+  if (owedWei !== pendingWei) {
+    throw new Error(`Earlier fee recipients are owed ${eth(pendingWei - owedWei)}. Withdrawals are unavailable until the fee ledger can be listed.`);
   }
-  const balances = await Promise.all([...recipients.values()].map(async (recipient) => ({
-    recipient,
-    amountWei: await adminClient.readContract({address: dep.shapes, abi: shapesAbi, functionName: "feesOwedTo", args: [recipient], blockNumber}),
-    current: sameAddress(recipient, feeRecipient),
-  })));
-  if (balances.reduce((sum, row) => sum + row.amountWei, 0n) !== pendingWei) {
-    throw new Error("The fee ledger does not reconcile with total pending fees. Withdrawals are unavailable until it does.");
-  }
-  const withdrawals: Withdrawal[] = withdrawalEvents.map((event) => ({
-    recipient: event.args.recipient!,
-    amountWei: event.args.amountWei!,
-    blockNumber: event.blockNumber,
-    transactionHash: event.transactionHash,
-    logIndex: event.logIndex,
-  })).sort((a, b) => a.blockNumber === b.blockNumber ? b.logIndex - a.logIndex : a.blockNumber > b.blockNumber ? -1 : 1);
+  const balances: FeeBalance[] = [{recipient: feeRecipient, amountWei: owedWei, current: true}];
   return {admin, ensAddress: ensAddress!, feeRecipient, pendingWei, mintFeeWei, presentationLocked, positions, market, balances, withdrawals, blockNumber};
+}
+
+async function readWithdrawals(dep: Deployment, toBlock: bigint): Promise<Withdrawal[] | null> {
+  try {
+    const events = await adminClient.getLogs({address: dep.shapes, event: FEES_WITHDRAWN, fromBlock: BigInt(dep.fromBlock!), toBlock});
+    return events.map((event) => ({
+      recipient: event.args.recipient!,
+      amountWei: event.args.amountWei!,
+      blockNumber: event.blockNumber,
+      transactionHash: event.transactionHash,
+      logIndex: event.logIndex,
+    })).sort((a, b) => a.blockNumber === b.blockNumber ? b.logIndex - a.logIndex : a.blockNumber > b.blockNumber ? -1 : 1);
+  } catch {
+    return null;
+  }
 }
